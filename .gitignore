@@ -18,3 +18,6 @@ reports/
 .wrangler/
 .env
 .dev.vars
+
+# Private planning notes that may hold real statement rows; never commit
+docs/tasks.md
