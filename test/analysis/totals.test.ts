@@ -101,9 +101,9 @@ describe('compareWithPrevious', () => {
   it('compares November with October', () => {
     const result = compareWithPrevious(ROWS, CATEGORIES, month('2026-11'));
     expect(result.previous).toEqual(month('2026-10'));
-    // Total: 43812 - 65500 = -21688; -21688 / 65500 × 100 = -33.1114...%.
+    // Total: 43812 - 65500 = -21688; -21688 / 65500 × 100 = -33.11145...%.
     expect(result.total.deltaCents).toBe(-21688);
-    expect(result.total.deltaPercent).toBeCloseTo(-33.1114, 4);
+    expect(result.total.deltaPercent).toBeCloseTo(-33.11145, 4);
     // Alimentação: Nov Padaria 1500 vs Oct 21500 → -20000; -20000 / 21500 × 100 = -93.0233%.
     const food = result.categories.find((c) => c.categoryId === FOOD);
     expect(food?.deltaCents).toBe(-20000);
