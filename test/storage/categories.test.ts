@@ -6,7 +6,7 @@ import { commitCategoryDeletion, seedDefaults, undoCategoryDeletion } from '../.
 import { openDatabase, type Db } from '../../src/storage/db';
 import { createRepository } from '../../src/storage/repository';
 import { ensureDeviceId, getSetting } from '../../src/storage/settings';
-import { category, fakeClock, rule, stamped, transaction } from './helpers';
+import { category, fakeClock, limit, rule, stamped, transaction } from './helpers';
 
 async function open(name?: string): Promise<Db> {
   const db = await openDatabase(name);
@@ -215,6 +215,44 @@ describe('commitCategoryDeletion', () => {
       }
     }
     await expectNoOrphans(db);
+    db.close();
+  });
+
+  it('tombstones the limits of the deleted categories, and undo brings them back', async () => {
+    const db = await setup();
+    const limits = createRepository(db, 'limits', fakeClock('2026-11-24T10:00:00.000Z').clock);
+    await limits.put(limit('l-food', 'food'));
+    await limits.put(limit('l-bakery', 'bakery'));
+    await limits.put(limit('l-health', 'health'));
+    const before = await db.getAll('limits');
+    const time = fakeClock('2026-11-25T10:00:00.000Z');
+
+    const result = await commitCategoryDeletion(db, 'food', 'pharmacy', time.clock);
+
+    expect(ids(await limits.list())).toEqual(['l-health']);
+    expect(await db.get('limits', 'l-bakery')).toMatchObject({ ...stamped('2026-11-25T10:00:00.000Z'), deletedAt: '2026-11-25T10:00:00.000Z' });
+    expect(ids(result.undo.limits)).toEqual(['l-bakery', 'l-food']);
+
+    time.set('2026-11-25T11:00:00.000Z');
+    await undoCategoryDeletion(db, result.undo, time.clock);
+    const at = stamped('2026-11-25T11:00:00.000Z');
+    expect(await db.getAll('limits')).toEqual(before.map((l) => (l.id === 'l-health' ? l : { ...l, ...at })));
+    db.close();
+  });
+
+  it('undo writes nothing when a deleted limit was written again after the deletion (e.g. by sync)', async () => {
+    const db = await setup();
+    await createRepository(db, 'limits', fakeClock('2026-11-24T10:00:00.000Z').clock).put(limit('l-bakery', 'bakery'));
+    const time = fakeClock('2026-11-25T10:00:00.000Z');
+    const result = await commitCategoryDeletion(db, 'bakery', 'grocery', time.clock);
+    const restamped = { ...(await db.get('limits', 'l-bakery'))!, ...stamped('2026-11-25T10:30:00.000Z') }; // exists: just tombstoned
+    await db.put('limits', restamped);
+    const before = await exportAll(db);
+
+    await expect(undoCategoryDeletion(db, result.undo, time.clock)).rejects.toThrow('Cannot undo: limits l-bakery changed after the deletion');
+
+    expect(await exportAll(db)).toEqual(before);
+    expect(await db.get('limits', 'l-bakery')).toEqual(restamped);
     db.close();
   });
 

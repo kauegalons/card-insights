@@ -6,15 +6,9 @@ import { recategorizeAll, ruleMatcher } from '../categorize/rules';
 import { DEFAULT_CATEGORIES } from '../categorize/tree';
 import type { Category, Rule } from '../domain/category';
 import type { Transaction } from '../domain/transaction';
-import { isLive, runInTransaction, systemClock, type Clock, type Db, type Stored, type SyncFields } from './db';
+import type { Limit } from '../domain/limit';
+import { abortWith, isLive, runInTransaction, systemClock, type Clock, type Db, type Stored, type SyncFields } from './db';
 import { nextStamp } from './stamp';
-
-/** Aborts `tx` (nothing is written) and rethrows `error`, the cause. */
-async function abortWith(tx: { abort(): void; done: Promise<void> }, error: unknown): Promise<never> {
-  tx.abort();
-  await tx.done.catch(() => undefined); // rejects with AbortError because of the abort above
-  throw error;
-}
 
 export interface Seed {
   categories: Category[];
@@ -110,12 +104,14 @@ export interface CategoryDeletionUndo {
   categories: Stored<Category>[];
   transactions: Stored<Transaction>[];
   rules: Stored<Rule>[];
+  limits: Stored<Limit>[];
 }
 
 /**
  * Deletes category `id` (with its subcategories if top-level) and moves what points to it to `target`, a
  * subcategory or `UNCATEGORIZED` (see `deleteCategory`), in one IndexedDB transaction with one stamp: reads and
- * writes together, so no transaction or rule is left pointing to a deleted category. Deletes are tombstones.
+ * writes together, so no transaction or rule is left pointing to a deleted category; the deleted categories' limits
+ * become tombstones too. Deletes are tombstones.
  * An invalid id or target throws and writes nothing. Returns the deletion with the moved records as stored, and
  * `undo`, the records as they were, for `undoCategoryDeletion`.
  */
@@ -125,11 +121,14 @@ export async function commitCategoryDeletion(
   target: string,
   clock: Clock = systemClock,
 ): Promise<CategoryDeletion<Stored<Transaction>> & { rules: Stored<Rule>[]; undo: CategoryDeletionUndo }> {
-  const tx = db.transaction(['categories', 'transactions', 'rules', 'settings'], 'readwrite');
+  const tx = db.transaction(['categories', 'transactions', 'rules', 'limits', 'settings'], 'readwrite');
   const categories = tx.objectStore('categories');
   const transactions = tx.objectStore('transactions');
   const rules = tx.objectStore('rules');
-  const [storedCategories, storedTransactions, storedRules] = await Promise.all([categories.getAll(), transactions.getAll(), rules.getAll()]);
+  const limits = tx.objectStore('limits');
+  const [storedCategories, storedTransactions, storedRules, storedLimits] = await Promise.all([
+    categories.getAll(), transactions.getAll(), rules.getAll(), limits.getAll(),
+  ]);
   let deletion: CategoryDeletion<Stored<Transaction>>;
   try {
     deletion = deleteCategory(storedCategories.filter(isLive), storedTransactions.filter(isLive), storedRules.filter(isLive), id, target);
@@ -151,12 +150,14 @@ export async function commitCategoryDeletion(
     categories: storedCategories.filter((c) => isLive(c) && deletedCategories.has(c.id)),
     transactions: storedTransactions.filter((t) => isLive(t) && movedTransactions.has(t.id)),
     rules: storedRules.filter((r) => isLive(r) && (deletedRules.has(r.id) || movedRules.has(r.id))),
+    limits: storedLimits.filter((l) => isLive(l) && deletedCategories.has(l.categoryId)),
   };
   await runInTransaction(tx, [
     ...undo.categories.map((c) => () => categories.put({ ...c, ...tombstone })),
     ...moved.transactions.map((t) => () => transactions.put(t)),
     ...moved.rules.map((r) => () => rules.put(r)),
     ...undo.rules.filter((r) => deletedRules.has(r.id)).map((r) => () => rules.put({ ...r, ...tombstone })),
+    ...undo.limits.map((l) => () => limits.put({ ...l, ...tombstone })),
   ]);
   return { ...deletion, ...moved, undo };
 }
@@ -169,10 +170,10 @@ export async function commitCategoryDeletion(
  */
 async function undoConflict(
   undo: CategoryDeletionUndo,
-  current: (store: 'categories' | 'transactions' | 'rules', id: string) => Promise<SyncFields | undefined>,
+  current: (store: 'categories' | 'transactions' | 'rules' | 'limits', id: string) => Promise<SyncFields | undefined>,
   categories: readonly Stored<Category>[],
 ): Promise<string | undefined> {
-  for (const store of ['categories', 'transactions', 'rules'] as const) {
+  for (const store of ['categories', 'transactions', 'rules', 'limits'] as const) {
     for (const record of undo[store]) {
       const now = await current(store, record.id);
       if (now?.updatedAt !== undo.stamp.updatedAt || now.updatedBy !== undo.stamp.updatedBy) {
@@ -198,7 +199,7 @@ async function undoConflict(
  * it throws `Cannot undo: <reason>` and writes nothing.
  */
 export async function undoCategoryDeletion(db: Db, undo: CategoryDeletionUndo, clock: Clock = systemClock): Promise<void> {
-  const tx = db.transaction(['categories', 'transactions', 'rules', 'settings'], 'readwrite');
+  const tx = db.transaction(['categories', 'transactions', 'rules', 'limits', 'settings'], 'readwrite');
   const conflict = await undoConflict(undo, (store, id) => tx.objectStore(store).get(id), await tx.objectStore('categories').getAll());
   if (conflict !== undefined) return abortWith(tx, new Error(`Cannot undo: ${conflict}`));
   const stamp = await nextStamp(tx.objectStore('settings'), clock);
@@ -206,6 +207,7 @@ export async function undoCategoryDeletion(db: Db, undo: CategoryDeletionUndo, c
     ...undo.categories.map((c) => () => tx.objectStore('categories').put({ ...c, ...stamp })),
     ...undo.transactions.map((t) => () => tx.objectStore('transactions').put({ ...t, ...stamp })),
     ...undo.rules.map((r) => () => tx.objectStore('rules').put({ ...r, ...stamp })),
+    ...undo.limits.map((l) => () => tx.objectStore('limits').put({ ...l, ...stamp })),
   ]);
 }
 
