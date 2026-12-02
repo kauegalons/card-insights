@@ -240,6 +240,22 @@ describe('commitCategoryDeletion', () => {
     db.close();
   });
 
+  it('undo writes nothing when a deleted limit was written again after the deletion (e.g. by sync)', async () => {
+    const db = await setup();
+    await createRepository(db, 'limits', fakeClock('2026-11-24T10:00:00.000Z').clock).put(limit('l-bakery', 'bakery'));
+    const time = fakeClock('2026-11-25T10:00:00.000Z');
+    const result = await commitCategoryDeletion(db, 'bakery', 'grocery', time.clock);
+    const restamped = { ...(await db.get('limits', 'l-bakery'))!, ...stamped('2026-11-25T10:30:00.000Z') }; // exists: just tombstoned
+    await db.put('limits', restamped);
+    const before = await exportAll(db);
+
+    await expect(undoCategoryDeletion(db, result.undo, time.clock)).rejects.toThrow('Cannot undo: limits l-bakery changed after the deletion');
+
+    expect(await exportAll(db)).toEqual(before);
+    expect(await db.get('limits', 'l-bakery')).toEqual(restamped);
+    db.close();
+  });
+
   it('undo writes nothing when a record changed after the deletion', async () => {
     const db = await setup();
     const time = fakeClock('2026-11-25T10:00:00.000Z');

@@ -14,7 +14,7 @@ Build order ([plan](docs/plan.md)): foundation and domain (done) → categorizat
 |---|---|---|
 | Where the data lives | One instance per person, one owner. IndexedDB in the browser, synced end-to-end encrypted to the owner's own Worker + D1 behind Cloudflare Access (owner's e-mail only), with a recovery key; visitors use local mode. Sync comes before the UI (Phase 4). Supersedes ADR 001 | [ADR 011](docs/adr/011-self-hosted-instances-with-mandatory-e2e-sync.md) |
 | UI and build | React + Vite + TypeScript `strict`; Vitest for tests | [ADR 010](docs/adr/010-react-replaces-preact.md), [ADR 002](docs/adr/002-preact-vite-typescript-strict.md) |
-| Storage | IndexedDB through `idb`: stores `transactions`, `imports`, `rules`, `categories`, `settings`, `dismissed` (plus `limits` and `plans` later), with versioned migrations; JSON export optional | [ADR 003](docs/adr/003-indexeddb-for-storage.md) |
+| Storage | IndexedDB through `idb`: stores `transactions`, `imports`, `rules`, `categories`, `settings`, `dismissed`, `limits` (plus `plans` later), with versioned migrations; JSON export optional | [ADR 003](docs/adr/003-indexeddb-for-storage.md) |
 | Hosting and deploy | Cloudflare Workers Static Assets with SPA fallback; deploy on merge, preview URL per PR (alternative: GitHub Pages) | [ADR 004](docs/adr/004-cloudflare-workers-static-assets-hosting.md) |
 | Money | Integer cents everywhere; a pt-BR parser and formatter at the edges | [ADR 005](docs/adr/005-money-in-integer-cents.md) |
 | Re-imports | Fingerprint (`date + merchant + amount + installment`) plus occurrence count; near-matches go to review | [ADR 006](docs/adr/006-dedupe-by-fingerprint-and-occurrence-count.md) |

@@ -62,6 +62,17 @@ describe('commitLimit', () => {
     db.close();
   });
 
+  it('clearing a category without a limit writes nothing, not even a stamp', async () => {
+    const db = await setup();
+    const before = await db.get('settings', 'lastStampAt');
+
+    expect(await commitLimit(db, 'bakery', null, at('2026-11-24T11:00:00.000Z'))).toBeUndefined();
+
+    expect(await db.count('limits')).toBe(0);
+    expect(await db.get('settings', 'lastStampAt')).toEqual(before);
+    db.close();
+  });
+
   it.each([
     ['fractional cents', 'food', 100.5, 'Limit must be a non-negative integer number of cents (got 100.5)'],
     ['a negative amount', 'food', -1, 'Limit must be a non-negative integer number of cents (got -1)'],

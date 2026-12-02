@@ -106,7 +106,13 @@ function checkReferences(data: BackupData): void {
   check('transactions', 'categoryId', data.transactions, (v) => v === undefined || ids.has(v), 'a live category');
   check('limits', 'categoryId', data.limits, (v) => ids.has(v), 'a live category');
   const limited = new Set<string>();
-  check('limits', 'categoryId', data.limits, (v) => !limited.has(v) && Boolean(limited.add(v)), 'a category without another live limit');
+  data.limits.forEach((l, i) => {
+    if (l.deletedAt !== undefined) return;
+    if (limited.has(l.categoryId)) {
+      throw new Error(`data.limits[${i}].categoryId must be a category without another live limit (got ${JSON.stringify(l.categoryId)})`);
+    }
+    limited.add(l.categoryId);
+  });
 }
 
 /** The newest `updatedAt` among the synced records, if any. */
