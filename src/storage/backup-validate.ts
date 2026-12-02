@@ -1,4 +1,5 @@
 /** Record checks for a backup being restored (spec v1 §7): the rules the domain enforces, per store. */
+import { validateBudgetSplit, validateThresholds } from '../analysis/budget';
 import { validateRule } from '../categorize/rules';
 import { parseIsoDate } from '../domain/date';
 import { TRANSACTION_KINDS } from '../domain/transaction';
@@ -15,6 +16,7 @@ const string: Check = (v) => when(typeof v === 'string', 'a string');
 const boolean: Check = (v) => when(typeof v === 'boolean', 'a boolean');
 const integer: Check = (v) => when(Number.isSafeInteger(v), 'an integer');
 const cents: Check = (v) => when(Number.isSafeInteger(v), 'an integer number of cents');
+const nonNegativeCents: Check = (v) => when(Number.isSafeInteger(v) && (v as number) >= 0, 'a non-negative integer number of cents');
 const count: Check = (v) => when(Number.isSafeInteger(v) && (v as number) >= 0, 'a non-negative integer');
 const dayOfMonth: Check = (v) => when(Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 31, 'a day of the month, 1 to 31');
 const timestamp: Check = (v) =>
@@ -41,6 +43,17 @@ const installment: Check = (v) =>
 const summary: Check = (v) =>
   when(isObject(v) && [v.added, v.existing, v.review].every((n) => count(n) === undefined), '{ added, existing, review } counts');
 
+/** An object with exactly the number fields `keys` that `validate` accepts; its message is kept. */
+const validObject = (expected: string, keys: readonly string[], validate: (value: never) => void): Check => (v) => {
+  if (!isObject(v) || Object.keys(v).length !== keys.length || !keys.every((k) => typeof v[k] === 'number')) return expected;
+  try {
+    validate(v as never);
+    return undefined;
+  } catch (error) {
+    return `${expected} (${(error as Error).message})`;
+  }
+};
+
 const sync = { updatedAt: timestamp, updatedBy: string, deletedAt: optional(timestamp) };
 
 const RECORDS: Record<SyncedStoreName, Record<string, Check>> = {
@@ -56,14 +69,17 @@ const RECORDS: Record<SyncedStoreName, Record<string, Check>> = {
   },
   categories: { id: string, name: string, parentId: optional(string), budgetGroup: optional(oneOf('needs', 'wants', 'savings')), ...sync },
   dismissed: { id: string, fingerprint: string, dismissedAt: timestamp, ...sync },
+  limits: { id: string, categoryId: string, amountCents: nonNegativeCents, source: oneOf('user', 'assistant'), ...sync },
 };
 
 /** Settings a backup carries; device-local ones are skipped, not validated. */
 const SETTINGS: Record<Exclude<SettingKey, DeviceLocalSettingKey>, Check> = {
-  monthlyIncomeCents: cents,
+  monthlyIncomeCents: nonNegativeCents,
   statementClosingDay: dayOfMonth,
   demo: boolean,
   lastBackupAt: timestamp,
+  budgetSplit: validObject('a valid budget split', ['needs', 'wants', 'savings'], validateBudgetSplit),
+  thresholds: validObject('valid thresholds', ['warnPercent', 'overPercent', 'spikePercent', 'spikeMinCents'], validateThresholds),
 };
 
 const show = (value: unknown): string => JSON.stringify(value) ?? String(value);

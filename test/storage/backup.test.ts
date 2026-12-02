@@ -59,7 +59,7 @@ describe('exportBackup', () => {
 
     const { settings } = (await exportBackup(db)).data;
 
-    expect(settings).toEqual([{ key: 'statementClosingDay', value: 11 }]);
+    expect(settings.map((s) => s.key)).toEqual(['budgetSplit', 'statementClosingDay', 'thresholds']);
     db.close();
   });
 });

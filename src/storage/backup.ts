@@ -42,7 +42,10 @@ export type BackupUpgrader = (data: Record<string, unknown>) => Record<string, u
  * Keyed by the version it upgrades from. A version with no entry changed no record shape (e.g. it only added
  * an index), so its records pass through. Add one whenever a migration changes what records hold.
  */
-export const backupUpgraders: Readonly<Record<number, BackupUpgrader>> = {};
+export const backupUpgraders: Readonly<Record<number, BackupUpgrader>> = {
+  // v2 added the `limits` store (T11); a v1 backup has none.
+  1: (data) => ({ ...data, limits: [] }),
+};
 
 /** Runs the upgraders from version `from` up to `to`, in order. */
 export function upgradeBackupData(
@@ -81,7 +84,8 @@ function parse(backup: unknown): BackupData {
 
 /**
  * Checks references between live records, as the app keeps them (spec v1 §5): a subcategory's parent is a live
- * top-level category, a rule targets a live subcategory, a transaction's category is live. Tombstones are skipped.
+ * top-level category, a rule targets a live subcategory, a transaction's category is live, a limit's category is live
+ * and has no other live limit. Tombstones are skipped.
  * Throws `data.<store>[i].<field> must be … (got …)`.
  */
 function checkReferences(data: BackupData): void {
@@ -100,6 +104,9 @@ function checkReferences(data: BackupData): void {
   check('categories', 'parentId', data.categories, (v) => v === undefined || topLevel.has(v), 'a live top-level category');
   check('rules', 'categoryId', data.rules, (v) => subcategories.has(v), 'a live subcategory');
   check('transactions', 'categoryId', data.transactions, (v) => v === undefined || ids.has(v), 'a live category');
+  check('limits', 'categoryId', data.limits, (v) => ids.has(v), 'a live category');
+  const limited = new Set<string>();
+  check('limits', 'categoryId', data.limits, (v) => !limited.has(v) && Boolean(limited.add(v)), 'a category without another live limit');
 }
 
 /** The newest `updatedAt` among the synced records, if any. */

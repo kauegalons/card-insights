@@ -1,6 +1,8 @@
 /** IndexedDB schema and migrations: spec v1 §2 and §7, ADR 003, ADR 008. The only module that opens the database. */
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction, type StoreNames } from 'idb';
+import type { BudgetSplit, Thresholds } from '../analysis/budget';
 import type { Category, Rule } from '../domain/category';
+import type { Limit } from '../domain/limit';
 import type { Transaction } from '../domain/transaction';
 import type { DismissedOccurrence, ImportSummary } from '../import/dedupe';
 
@@ -43,6 +45,10 @@ export interface Settings {
   deviceId: string;
   monthlyIncomeCents: number;
   statementClosingDay: number;
+  /** 50/30/20 percentages (spec v1 §6); `DEFAULT_BUDGET_SPLIT` when unset. */
+  budgetSplit: BudgetSplit;
+  /** Status and insight thresholds (spec v1 §6); `DEFAULT_THRESHOLDS` when unset. */
+  thresholds: Thresholds;
   demo: boolean;
   lastBackupAt: string;
   /** Unused until Phase 6 (sync). */
@@ -69,6 +75,7 @@ export interface Schema extends DBSchema {
   rules: SyncedStore<Rule>;
   categories: SyncedStore<Category>;
   dismissed: SyncedStore<DismissedRecord, { fingerprint: string }>;
+  limits: SyncedStore<Limit, { categoryId: string }>;
   settings: { key: SettingKey; value: SettingRecord };
 }
 
@@ -83,6 +90,7 @@ export const KEY_PATHS = {
   rules: 'id',
   categories: 'id',
   dismissed: 'id',
+  limits: 'id',
   settings: 'key',
 } as const satisfies Record<StoreName, string>;
 export const STORE_NAMES = Object.keys(KEY_PATHS) as StoreName[];
@@ -101,6 +109,11 @@ export const migrations: readonly Migration[] = [
     const dismissed = db.createObjectStore('dismissed', { keyPath: KEY_PATHS.dismissed });
     for (const index of ['fingerprint', 'updatedAt'] as const) dismissed.createIndex(index, index);
     db.createObjectStore('settings', { keyPath: KEY_PATHS.settings });
+  },
+  // v2 (T11): monthly limits per category, indexed by `categoryId`; no existing record changes.
+  (db) => {
+    const limits = db.createObjectStore('limits', { keyPath: KEY_PATHS.limits });
+    for (const index of ['categoryId', 'updatedAt'] as const) limits.createIndex(index, index);
   },
 ];
 
@@ -123,6 +136,13 @@ export async function runInTransaction(
     throw error;
   }
   await Promise.all(pending);
+}
+
+/** Aborts `tx` (nothing is written) and rethrows `error`, the cause. */
+export async function abortWith(tx: { abort(): void; done: Promise<void> }, error: unknown): Promise<never> {
+  tx.abort();
+  await tx.done.catch(() => undefined); // rejects with AbortError because of the abort above
+  throw error;
 }
 
 export interface OpenOptions {
