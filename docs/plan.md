@@ -8,7 +8,7 @@
 | **Autor** | Kaue Galon |
 | **PRD / Spec** | [PRD v1](prd/v1.md) · [Spec v1](spec/v1.md) |
 | **Referência de estilo** | [YudiG12/second-brain-mcp](https://github.com/YudiG12/second-brain-mcp): docs (PRD, spec, ADRs, ARCHITECTURE), testes primeiro, CI em todo PR, review com contexto limpo, deploy no merge |
-| **Fonte de dados v1** | CSV da fatura do cartão Nubank |
+| **Fonte de dados v1** | CSV da fatura do cartão Nubank; CSV do extrato da conta Nubank (T12b) |
 | **Revisão do plano** | 2026-11-25, antes da T08: instâncias self-hosted com nuvem cifrada antes das telas ([ADR 011](adr/011-self-hosted-instances-with-mandatory-e2e-sync.md)), React ([ADR 010](adr/010-react-replaces-preact.md)), assistente via Claude Code ([ADR 012](adr/012-assistant-as-claude-code-commands.md)), limites por categoria |
 
 ## Como cada task vira uma branch
@@ -187,7 +187,7 @@ Documentação base, no formato da referência.
 - **Aceite:** números conferidos à mão contra a fixture, nos dois períodos; uma fatura que atravessa dois meses soma o mesmo total nos dois cortes.
 
 ### T11 · `feat/budget-and-limits`
-- **50/30/20 editável:** renda mensal e percentuais em `settings` (padrão 50/30/20; os três somam 100). Cada categoria é mapeada para Necessidades, Desejos ou Poupança (editável).
+- **50/30/20 editável:** renda mensal e percentuais em `settings` (padrão 50/30/20; os três somam 100). Cada categoria é mapeada para Necessidades, Desejos ou Guardar/Investir (editável; chave interna `savings`).
 - **Limites por categoria:** valor mensal em centavos por categoria, editável no app e preenchido pelo `/organizar` (T17). Store `limits` (migração do esquema), registro sincronizado.
 - Status para grupos do 50/30/20 e para limites: `ok`, `warning` a partir de **80%** e `over` acima de **100%** (limiares em `settings`, ajustáveis).
 - **Aceite:** testes com renda fictícia e as bordas (79/80/100/101%); percentuais que não somam 100 são rejeitados com erro claro; categoria sem limite não tem status.
@@ -201,6 +201,24 @@ Documentação base, no formato da referência.
   - IOF pago no período (custo de compras internacionais);
   - sugestão de quanto daria para guardar se a categoria voltasse à média.
 - **Aceite:** cada regra tem um teste com cenário que dispara e outro que não dispara (inclusive +30% com menos de R$ 50, que não dispara).
+
+### T12b · `feat/nubank-account-csv-adapter`
+O terceiro grupo do 50/30/20 aparece como **Guardar/Investir** (chave interna `savings`) com dois valores: **atual**, o que foi de fato para caixinhas e investimentos segundo o extrato da **conta** Nubank, e **estimado**, o que sobra da renda depois do cartão (spec v1 §6, **Guardar/Investir**). Esta task traz o extrato da conta.
+- **Formato:** CSV exportado da conta Nubank. **Colunas e cabeçalho: a confirmar com o cabeçalho enviado pelo usuário** (cabeçalho + 2–3 linhas com valores trocados). Até lá, nenhuma suposição sobre colunas entra no código. A fixture em `test/fixtures/` é **fictícia**, no mesmo formato.
+- Adaptador `nubank-account-csv` (`ImportAdapter`, spec v1 §3.1): detectado pelo cabeçalho exato. Cada linha vira um lançamento da conta, classificado:
+  - **aplicação** em caixinha ou investimento → soma em Guardar/Investir **atual**;
+  - **resgate** de caixinha ou investimento → poupança negativa (subtrai do atual);
+  - **renda**: salário e Pix/transferências recebidos → renda real do mês;
+  - **pagamento da fatura do cartão** → transferência interna, fora dos gastos (concilia com a linha `payment` da fatura, `Pagamento recebido`);
+  - **outros débitos** da conta (Pix enviado, boletos, débitos) → gasto da conta.
+- Tipo do lançamento e store (provável store nova, migração do esquema → PR sensível, com review) decididos no PR, depois do formato confirmado.
+- Puro em `src/analysis/`: `saveInvest` com **atual** e **estimado** (fórmula na spec §6); a renda do 50/30/20 passa a ser a renda real do extrato da conta quando houver, senão a renda das `settings`.
+- **Aceite:**
+  - a fixture fictícia vira as linhas esperadas;
+  - aplicações e resgates de caixinha dão o saldo líquido certo (aplica 300, resgata 100 → atual 200; sem movimento → atual 0, mostrado);
+  - o pagamento da fatura não conta como gasto;
+  - o estimado confere à mão com renda, gasto do cartão e parcelas ainda não chegadas fictícios; sem renda no extrato, usa a renda das `settings`;
+  - um CSV de outro formato (inclusive a fatura do cartão) não é detectado.
 
 ## Fase 4: Nuvem (antes das telas)
 
@@ -325,7 +343,7 @@ Fecha a Fase 8 com o code review da fase e a demo da v1.
 
 ## Depois da v1 (fora de escopo agora)
 
-- `feat/nubank-account-pdf-adapter`: extrato da conta Nubank em PDF (pdf.js), conciliando o pagamento da fatura como transferência interna.
+- **Open Finance via agregador** (ex.: Pluggy, Belvo) para buscar extratos automaticamente — exige ADR próprio (dados passam por terceiro; custo).
 - **Outros bancos e cartões** (CSV/OFX): um `ImportAdapter` por formato, abertos a contribuição.
 - **IA opcional no app** via Workers AI, na instância do dono (exige um ADR novo; hoje o app não tem IA, ADR 007 e ADR 012).
 - Rotina do Claude que lê a fatura do e-mail e prepara o CSV.
@@ -340,7 +358,7 @@ T00 → T01 → T02 → T03
                           ↓
                     T08 → T09                      Fase 2
                           ↓
-              T10 → T11 → T12                      Fase 3
+        T10 → T11 → T12 → T12b                     Fase 3 (T12b: extrato da conta)
                           ↓
         T13 → T14 → T15 → T16                      Fase 4 (nuvem)
                           ↓
