@@ -56,8 +56,13 @@ export function validateThresholds(t: Thresholds): void {
   }
 }
 
+/** Throws unless the monthly income is whole cents ≥ 0. */
+export function validateIncome(income: number): void {
+  if (!Number.isSafeInteger(income) || income < 0) throw new Error(`monthlyIncomeCents must be whole cents ≥ 0 (got ${income})`);
+}
+
 /** `a × b`, throwing if it isn't a safe integer, so a comparison never runs on a rounded product. */
-function product(a: number, b: number): number {
+export function product(a: number, b: number): number {
   const result = a * b;
   if (!Number.isSafeInteger(result)) throw new Error(`${a} × ${b} is not a safe integer`);
   return result;
@@ -123,7 +128,7 @@ export function budgetSplit(
   settings: BudgetSettings,
 ): { incomeCents: number; groups: GroupUsage[]; unassignedCents: number } {
   const { monthlyIncomeCents: income, budgetSplit: split, thresholds } = settings;
-  if (!Number.isSafeInteger(income) || income < 0) throw new Error(`monthlyIncomeCents must be whole cents ≥ 0 (got ${income})`);
+  validateIncome(income);
   validateBudgetSplit(split);
   validateThresholds(thresholds);
   const spent = new Map<string, number>();
