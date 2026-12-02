@@ -10,7 +10,7 @@ describe('openDatabase', () => {
     expect(DB_NAME).toBe('card-insights');
     expect(db.version).toBe(SCHEMA_VERSION);
     expect([...db.objectStoreNames].sort()).toEqual(
-      ['categories', 'dismissed', 'imports', 'rules', 'settings', 'transactions'],
+      ['categories', 'dismissed', 'imports', 'limits', 'rules', 'settings', 'transactions'],
     );
     db.close();
   });
@@ -23,13 +23,14 @@ describe('openDatabase', () => {
       expect([...tx.objectStore(store).indexNames]).toEqual(['updatedAt']);
     }
     expect([...tx.objectStore('dismissed').indexNames].sort()).toEqual(['fingerprint', 'updatedAt']);
+    expect([...tx.objectStore('limits').indexNames].sort()).toEqual(['categoryId', 'updatedAt']);
     db.close();
   });
 
   it('keys every synced store by id, never by fingerprint (ADR 009)', async () => {
     const db = await openDatabase();
     const tx = db.transaction([...db.objectStoreNames], 'readonly');
-    for (const store of ['transactions', 'imports', 'rules', 'categories', 'dismissed'] as const) {
+    for (const store of ['transactions', 'imports', 'rules', 'categories', 'dismissed', 'limits'] as const) {
       expect(tx.objectStore(store).keyPath).toBe('id');
     }
     expect(tx.objectStore('settings').keyPath).toBe('key');
@@ -50,6 +51,24 @@ describe('openDatabase', () => {
     expect(ran).toEqual(['two', 'three']);
     expect(v3.version).toBe(3);
     v3.close();
+  });
+
+  it('migrates a schema v1 database to v2: adds the limits store and keeps every record', async () => {
+    const v1 = await openDatabase(DB_NAME, migrations.slice(0, 1));
+    const stamp = { updatedAt: '2026-11-24T10:00:00.000Z', updatedBy: 'device-1' };
+    const record = { id: 'food', name: 'Alimentação', ...stamp };
+    await v1.put('categories', record);
+    await v1.put('settings', { key: 'monthlyIncomeCents', value: 850000 });
+    v1.close();
+
+    const db = await openDatabase();
+
+    expect(db.version).toBe(2);
+    expect(SCHEMA_VERSION).toBe(2);
+    expect(await db.get('categories', 'food')).toEqual(record);
+    expect(await db.get('settings', 'monthlyIncomeCents')).toEqual({ key: 'monthlyIncomeCents', value: 850000 });
+    expect(await db.count('limits')).toBe(0);
+    db.close();
   });
 
   it('upgrades a database at the current version through a new step without losing its records', async () => {

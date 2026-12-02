@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach } from 'vitest';
 import type { Category, Rule } from '../../src/domain/category';
+import type { Limit } from '../../src/domain/limit';
 import type { Transaction } from '../../src/domain/transaction';
 import type { DismissedRecord, ImportRecord } from '../../src/storage/db';
 
@@ -57,6 +58,15 @@ export const rule = (id: string): Rule => ({
   categoryId: 'bakery',
   priority: 10,
   origin: 'user',
+});
+
+/** A R$ 300,00 monthly limit set by the user. */
+export const limit = (id: string, categoryId: string, overrides: Partial<Limit> = {}): Limit => ({
+  id,
+  categoryId,
+  amountCents: 30000,
+  source: 'user',
+  ...overrides,
 });
 
 /** One dismissed occurrence of `fingerprint`. */

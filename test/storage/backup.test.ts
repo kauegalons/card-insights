@@ -4,9 +4,9 @@ import { deleteAllData, exportBackup, restoreBackup, upgradeBackupData, type Bac
 import { SCHEMA_VERSION, openDatabase, type Db } from '../../src/storage/db';
 import { createRepository } from '../../src/storage/repository';
 import { ensureDeviceId, getSetting, setSetting } from '../../src/storage/settings';
-import { category, dismissed, fakeClock, importRecord, rule, stamped, transaction } from './helpers';
+import { category, dismissed, fakeClock, importRecord, limit, rule, stamped, transaction } from './helpers';
 
-const STORES = ['transactions', 'imports', 'rules', 'categories', 'settings', 'dismissed'] as const;
+const STORES = ['transactions', 'imports', 'rules', 'categories', 'settings', 'dismissed', 'limits'] as const;
 
 /** One record in every store, plus a tombstone. */
 async function seed(db: Db): Promise<void> {
@@ -20,6 +20,9 @@ async function seed(db: Db): Promise<void> {
   await createRepository(db, 'categories', time.clock).put(category('food'));
   await createRepository(db, 'categories', time.clock).put(category('bakery', 'food'));
   await createRepository(db, 'dismissed', time.clock).put(dismissed('d-x', 'fp-x'));
+  await createRepository(db, 'limits', time.clock).put(limit('limit-1', 'bakery'));
+  await setSetting(db, 'budgetSplit', { needs: 60, wants: 20, savings: 20 });
+  await setSetting(db, 'thresholds', { warnPercent: 75, overPercent: 100, spikePercent: 30, spikeMinCents: 5000 });
   await setSetting(db, 'statementClosingDay', 11);
   await setSetting(db, 'lastSyncAt', '2026-11-24T09:00:00.000Z');
   time.set('2026-11-24T11:00:00.000Z');
@@ -106,6 +109,7 @@ describe('restoreBackup', () => {
     expect(await db.getAllKeysFromIndex('dismissed', 'fingerprint', '2026-11-05|cafe exemplo|1200|-')).toEqual(['dismissed-0001']);
     expect(await getSetting(db, 'statementClosingDay')).toBe(11);
     expect(await getSetting(db, 'monthlyIncomeCents')).toBe(850000);
+    expect(await db.count('limits')).toBe(0); // schema v1 had no limits store
     db.close();
   });
 
@@ -143,6 +147,11 @@ describe('restoreBackup', () => {
     data: { ...b.data, transactions: [{ ...b.data.transactions[0], ...patch }] },
   });
   const settings = (b: Backup, ...records: unknown[]) => ({ ...b, data: { ...b.data, settings: records } });
+  /** The first limit patched, then copies of it patched by `extra`. */
+  const limits = (b: Backup, patch: Record<string, unknown>, ...extra: Record<string, unknown>[]) => {
+    const first = { ...b.data.limits[0], ...patch };
+    return { ...b, data: { ...b.data, limits: [first, ...extra.map((e) => ({ ...first, ...e }))] } };
+  };
 
   const invalid: [string, (b: Backup) => unknown, string][] = [
     ['not an object', () => 'hello', 'Invalid backup: not a card-insights backup'],
@@ -165,9 +174,29 @@ describe('restoreBackup', () => {
     ['a live rule whose category is top-level', (b) => ({ ...b, data: { ...b.data, rules: [{ ...rule('r'), categoryId: 'food', ...stamped('2026-11-24T10:00:00.000Z') }] } }), 'Invalid backup: data.rules[0].categoryId must be a live subcategory (got "food")'],
     ['a live transaction whose category is not live', (b) => firstTransaction(b, { categoryId: 'gone', categorySource: 'rule' }), 'Invalid backup: data.transactions[0].categoryId must be a live category (got "gone")'],
     ['a live subcategory whose parent is not a live top-level category', (b) => ({ ...b, data: { ...b.data, categories: [...b.data.categories, { ...category('orphan', 'gone'), ...stamped('2026-11-24T10:00:00.000Z') }] } }), 'Invalid backup: data.categories[2].parentId must be a live top-level category (got "gone")'],
-    ['an unknown setting', (b) => settings(b, { key: 'theme', value: 'dark' }), 'Invalid backup: data.settings[0].key must be one of "monthlyIncomeCents", "statementClosingDay", "demo", "lastBackupAt" (got "theme")'],
+    ['an unknown setting', (b) => settings(b, { key: 'theme', value: 'dark' }), 'Invalid backup: data.settings[0].key must be one of "monthlyIncomeCents", "statementClosingDay", "demo", "lastBackupAt", "budgetSplit", "thresholds" (got "theme")'],
+    ['a budget split that does not sum to 100', (b) => settings(b, { key: 'budgetSplit', value: { needs: 50, wants: 30, savings: 30 } }), 'Invalid backup: data.settings[0].value must be a valid budget split (Budget split must sum to 100 (got 50 + 30 + 30 = 110)) (got {"needs":50,"wants":30,"savings":30})'],
+    ['a budget split without a group', (b) => settings(b, { key: 'budgetSplit', value: { needs: 70, wants: 30 } }), 'Invalid backup: data.settings[0].value must be a valid budget split'],
+    ['thresholds with warn above over', (b) => settings(b, { key: 'thresholds', value: { warnPercent: 120, overPercent: 100, spikePercent: 30, spikeMinCents: 5000 } }), 'Invalid backup: data.settings[0].value must be valid thresholds (Thresholds: 0 < warnPercent ≤ overPercent is required (got 120, 100))'],
+    ['a negative income', (b) => settings(b, { key: 'monthlyIncomeCents', value: -1 }), 'Invalid backup: data.settings[0].value must be a non-negative integer number of cents (got -1)'],
+    ['fractional limit cents', (b) => limits(b, { amountCents: 100.5 }), 'Invalid backup: data.limits[0].amountCents must be a non-negative integer number of cents (got 100.5)'],
+    ['a negative limit', (b) => limits(b, { amountCents: -100 }), 'Invalid backup: data.limits[0].amountCents must be a non-negative integer number of cents (got -100)'],
+    ['an unknown limit source', (b) => limits(b, { source: 'bank' }), 'Invalid backup: data.limits[0].source must be one of "user", "assistant" (got "bank")'],
+    ['a live limit whose category is not live', (b) => limits(b, { categoryId: 'gone' }), 'Invalid backup: data.limits[0].categoryId must be a live category (got "gone")'],
+    ['two live limits on one category', (b) => limits(b, {}, { id: 'limit-2' }), 'Invalid backup: data.limits[1].categoryId must be a category without another live limit (got "bakery")'],
     ['a closing day out of range', (b) => settings(b, { key: 'statementClosingDay', value: 40 }), 'Invalid backup: data.settings[0].value must be a day of the month, 1 to 31 (got 40)'],
   ];
+
+  it('restores tombstoned limits: on a deleted category, and next to a live one on the same category', async () => {
+    const db = await openDatabase();
+    await seed(db);
+    const backup = await exportBackup(db);
+    const tombstone = { ...limit('limit-old', 'gone'), ...stamped('2026-11-24T10:00:00.000Z'), deletedAt: '2026-11-24T10:00:00.000Z' };
+    const dead = { ...backup.data.limits[0], id: 'limit-dead', deletedAt: '2026-11-24T10:00:00.000Z' };
+    await restoreBackup(db, { ...backup, data: { ...backup.data, limits: [...backup.data.limits, tombstone, dead] } });
+    expect(await db.count('limits')).toBe(3);
+    db.close();
+  });
 
   it('restores a tombstoned rule without validating its pattern or category', async () => {
     const db = await openDatabase();
